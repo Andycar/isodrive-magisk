@@ -20,3 +20,9 @@ local.properties
 
 /out/
 /.kotlin/
+
+# Local signing material
+*.jks
+*.keystore
+*.p12
+*.pass

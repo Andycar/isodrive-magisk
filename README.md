@@ -27,6 +27,21 @@ The app reads `isodrive --session` while visible. Values are `session=idle`, `se
 
 For the original CLI, use `isodrive FILE [-rw|-cdrom] [-configfs|-usbgadget]`. In the app, clear the UEFI option to access those settings. Run `isodrive` without arguments to unmount a traditional image or restore a UEFI session. Traditional mounts require manual unmounting.
 
+## GitHub Actions signing
+
+In **Actions → Main → Run workflow**, select `master`, `main` or the implementation branch `feature/uefi-auto-restore`. Download **IsoDriveUI-apk** and extract `IsoDriveUI.apk`. Pushes to master and main also publish signed APKs. Pull requests test signing with an ephemeral certificate and only retain the unsigned app artifact. The Magisk ZIP is independent of APK signing.
+
+The release job uses two [repository Actions secrets](https://github.com/Andycar/isodrive-magisk/settings/secrets/actions). Set them once. Keep an offline backup of the keystore and its password. Never commit either file.
+
+| Secret | Value |
+| --- | --- |
+| `ISODRIVE_KEYSTORE_BASE64` | Single-line Base64 of the PKCS12 keystore with alias `isodrive` |
+| `ISODRIVE_KEYSTORE_PASSWORD` | Password shared by the keystore and private key |
+
+The signing job verifies the APK against the public certificate fingerprint pinned in `.github/workflows/main.yml`. Missing credentials or an unexpected signer stop publication. Forks must configure their own key and update `RELEASE_SHA256` to the corresponding lowercase SHA-256 digest without separators.
+
+Android requires a matching signing certificate for in-place updates. If switching from a differently signed build, back up any data you need and uninstall that version once. Keep using the same keystore for subsequent builds. Each new workflow run increments the Android version code using the workflow run number. Retrying an existing run keeps its version code.
+
 ## Build and test
 
 Use JDK 17, Android SDK 34, an Android NDK with ndk-build on PATH, and zip. Initialize the pinned upstream sources before building.
