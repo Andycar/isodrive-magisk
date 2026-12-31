@@ -85,8 +85,9 @@ jobs:
           keytool -genkeypair -alias isodrive -keyalg RSA -keysize 2048 -validity 2 \
             -dname "CN=IsoDrive CI test" -keystore "$keystore" -storetype PKCS12 \
             -storepass:env STORE_PASSWORD
-          expected=$(keytool -exportcert -alias isodrive -keystore "$keystore" \
-            -storepass:env STORE_PASSWORD | sha256sum | cut -d' ' -f1)
+          keytool -exportcert -alias isodrive -keystore "$keystore" \
+            -storepass:env STORE_PASSWORD -file "$work/test.der"
+          expected=$(sha256sum "$work/test.der" | cut -d' ' -f1)
         else
           if [[ -z "$KEYSTORE_BASE64" || -z "$STORE_PASSWORD" ]]; then
             echo "::error::Configure ISODRIVE_KEYSTORE_BASE64 and ISODRIVE_KEYSTORE_PASSWORD in Actions secrets."
@@ -97,12 +98,29 @@ jobs:
           expected="$RELEASE_SHA256"
         fi
 
-        "$signer" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias isodrive \
+        "$signer" sign --ks "$keystore" --ks-type PKCS12 \
           --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD \
           --out IsoDriveUI.apk unsigned/IsoDriveUI.apk
         unset STORE_PASSWORD
-        "$signer" verify --verbose --print-certs IsoDriveUI.apk > "$work/verification"
-        actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$work/verification")
+        # Read the certificate bytes through apksig, independent of CLI output formatting.
+        cat > "$work/Verify.java" <<'JAVA'
+        import com.android.apksig.ApkVerifier;
+        import java.io.File;
+        import java.security.MessageDigest;
+        import java.util.HexFormat;
+
+        class Verify {
+          public static void main(String[] args) throws Exception {
+            var result = new ApkVerifier.Builder(new File(args[0])).build().verify();
+            var certs = result.getSignerCertificates();
+            if (!result.isVerified() || certs.size() != 1)
+              throw new SecurityException("Expected one verified APK signer");
+            var digest = MessageDigest.getInstance("SHA-256").digest(certs.get(0).getEncoded());
+            System.out.println(HexFormat.of().formatHex(digest));
+          }
+        }
+        JAVA
+        actual=$(java -cp "$(dirname "$signer")/lib/apksigner.jar" "$work/Verify.java" IsoDriveUI.apk)
         if [[ -z "$actual" || "$actual" != "$expected" ]]; then
           echo "::error::Unexpected signing certificate. Check the original keystore."
           exit 1

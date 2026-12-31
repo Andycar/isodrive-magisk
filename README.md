@@ -35,7 +35,7 @@ The release job uses two [repository Actions secrets](https://github.com/Andycar
 
 | Secret | Value |
 | --- | --- |
-| `ISODRIVE_KEYSTORE_BASE64` | Single-line Base64 of the PKCS12 keystore with alias `isodrive` |
+| `ISODRIVE_KEYSTORE_BASE64` | Single-line Base64 of a PKCS12 keystore containing a single signing key |
 | `ISODRIVE_KEYSTORE_PASSWORD` | Password shared by the keystore and private key |
 
 The signing job verifies the APK against the public certificate fingerprint pinned in `.github/workflows/main.yml`. Missing credentials or an unexpected signer stop publication. Forks must configure their own key and update `RELEASE_SHA256` to the corresponding lowercase SHA-256 digest without separators.
