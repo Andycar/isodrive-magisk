@@ -17,3 +17,6 @@
 .cxx
 local.properties
 *.sha256
+
+/out/
+/.kotlin/
