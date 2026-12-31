@@ -3,8 +3,11 @@ name: Main
 on:
   workflow_dispatch:
   push:
-    branches: [ main ]
+    branches: [ master, main ]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -13,7 +16,7 @@ jobs:
 
     steps:
     - name: Checkout
-      uses: actions/checkout@v2
+      uses: actions/checkout@v4
       with:
         submodules: 'recursive'
         fetch-depth: 0
@@ -30,15 +33,104 @@ jobs:
     - name: Build
       id: build
       run: |
-        chmod 777 ./build.sh
-        ./build.sh
+        python3 tests/test_session.py
+        bash ./build.sh
     - name: Upload release
-      uses: actions/upload-artifact@v3
+      uses: actions/upload-artifact@v4
       with:
         name: magisk-module-release
-        path: out/magisk-module
-    - name: Upload IsoDriveUI APK
-      uses: actions/upload-artifact@v3
+        path: out/magisk-module-release.zip
+    - name: Upload unsigned build for signing
+      uses: actions/upload-artifact@v4
+      with:
+        name: IsoDriveUI-unsigned
+        path: out/IsoDriveUI.apk
+        if-no-files-found: error
+
+  sign:
+    needs: build
+    runs-on: ubuntu-latest
+    # PRs test the signing pipeline with a disposable key. Only trusted
+    # branch builds publish an APK signed by the persistent release key.
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.ref == 'refs/heads/master' ||
+      github.ref == 'refs/heads/main' ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/feature/uefi-auto-restore')
+    steps:
+    - name: Download unsigned APK
+      uses: actions/download-artifact@v4
+      with:
+        name: IsoDriveUI-unsigned
+        path: unsigned
+
+    - name: Sign and verify IsoDriveUI
+      shell: bash
+      env:
+        PR_TEST: ${{ github.event_name == 'pull_request' }}
+        KEYSTORE_BASE64: ${{ github.event_name != 'pull_request' && secrets.ISODRIVE_KEYSTORE_BASE64 || '' }}
+        STORE_PASSWORD: ${{ github.event_name != 'pull_request' && secrets.ISODRIVE_KEYSTORE_PASSWORD || '' }}
+        RELEASE_SHA256: de2c1e8d1a178b86dd4d85947d2f9d804fcbc0c4b400c93e1fd459d82868abb0
+      run: |
+        set -euo pipefail
+        umask 077
+        work=$(mktemp -d "$RUNNER_TEMP/isodrive.XXXXXXXX")
+        trap 'rm -rf -- "$work"' EXIT
+        keystore="$work/release.p12"
+        signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+        test -x "$signer" || { echo "::error::Android apksigner is missing"; exit 1; }
+
+        if [[ "$PR_TEST" == true ]]; then
+          export STORE_PASSWORD="$(openssl rand -hex 32)"
+          keytool -genkeypair -alias isodrive -keyalg RSA -keysize 2048 -validity 2 \
+            -dname "CN=IsoDrive CI test" -keystore "$keystore" -storetype PKCS12 \
+            -storepass:env STORE_PASSWORD
+          keytool -exportcert -alias isodrive -keystore "$keystore" \
+            -storepass:env STORE_PASSWORD -file "$work/test.der"
+          expected=$(sha256sum "$work/test.der" | cut -d' ' -f1)
+        else
+          if [[ -z "$KEYSTORE_BASE64" || -z "$STORE_PASSWORD" ]]; then
+            echo "::error::Configure ISODRIVE_KEYSTORE_BASE64 and ISODRIVE_KEYSTORE_PASSWORD in Actions secrets."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          expected="$RELEASE_SHA256"
+        fi
+
+        "$signer" sign --ks "$keystore" --ks-type PKCS12 \
+          --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD \
+          --out IsoDriveUI.apk unsigned/IsoDriveUI.apk
+        unset STORE_PASSWORD
+        # Read the certificate bytes through apksig, independent of CLI output formatting.
+        cat > "$work/Verify.java" <<'JAVA'
+        import com.android.apksig.ApkVerifier;
+        import java.io.File;
+        import java.security.MessageDigest;
+        import java.util.HexFormat;
+
+        class Verify {
+          public static void main(String[] args) throws Exception {
+            var result = new ApkVerifier.Builder(new File(args[0])).build().verify();
+            var certs = result.getSignerCertificates();
+            if (!result.isVerified() || certs.size() != 1)
+              throw new SecurityException("Expected one verified APK signer");
+            var digest = MessageDigest.getInstance("SHA-256").digest(certs.get(0).getEncoded());
+            System.out.println(HexFormat.of().formatHex(digest));
+          }
+        }
+        JAVA
+        actual=$(java -cp "$(dirname "$signer")/lib/apksigner.jar" "$work/Verify.java" IsoDriveUI.apk)
+        if [[ -z "$actual" || "$actual" != "$expected" ]]; then
+          echo "::error::Unexpected signing certificate. Check the original keystore."
+          exit 1
+        fi
+        echo "Verified signing certificate SHA-256: $actual"
+
+    - name: Upload signed IsoDriveUI APK
+      if: github.event_name != 'pull_request'
+      uses: actions/upload-artifact@v4
       with:
         name: IsoDriveUI-apk
-        path: out/IsoDriveUI.apk
+        path: IsoDriveUI.apk
+        if-no-files-found: error

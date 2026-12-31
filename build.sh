@@ -19,7 +19,7 @@ rm -rf out
 mkdir -p out
 cp -af magisk-module out
 mv -fT native/libs out/magisk-module/libs
-zip -r9 out/magisk-module-release.zip out/magisk-module
+(cd out/magisk-module && zip -r9 ../magisk-module-release.zip .)
 
 gradle_task="assembleDebug"
 apk_dir="app/build/outputs/apk/debug"
@@ -28,6 +28,6 @@ if [[ "$build_mode" == "release" ]]; then
     apk_dir="app/build/outputs/apk/release"
 fi
 
-./gradlew ":app:${gradle_task}"
+./gradlew --configure-on-demand ":app:${gradle_task}"
 apk_path=$(find "$apk_dir" -name "*.apk" | head -n1)
 cp -af "$apk_path" out/IsoDriveUI.apk
